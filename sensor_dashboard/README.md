@@ -42,7 +42,7 @@ The classic ESP32 uses 2.4 GHz Wi-Fi. After connecting, allow a short time for N
 - HDC1080: 14-bit sequential temperature/humidity readings about once per second, heater off; conversions are started and completed in separate loop iterations.
 - MAX30102: red+IR mode, 400 samples/sec with four-sample averaging, yielding 100 pairs/sec. The hardware FIFO is drained directly in bounded I2C reads instead of using the library's four-slot software buffer. The library still provides configuration and `checkForBeat`.
 - BPM: ignores the first two seconds of contact, averages up to four accepted intervals, and shows BPM after two intervals. Finger removal, missing samples, FIFO overflow, or absent beats clear the estimate. The demo accepts 40–220 BPM to reject some spurious peaks; this is not a definition of a normal heart rate. `FINGER_THRESHOLD` defaults to 50000 and may need adjustment from your covered/uncovered IR readings.
-- Gesture: bounded reads from the gesture FIFO and an incremental horizontal swipe decoder avoid the library's blocking `readGesture()` loop. A latch and cooldown prevent a single swipe from turning multiple pages. This decoder differs from the standalone example and needs verification on the physical module.
+- Gesture: bounded reads from the gesture FIFO and an incremental horizontal swipe decoder avoid the library's blocking `readGesture()` loop. A 600 ms latch/cooldown prevents repeated page turns. It expires even if background FIFO samples keep arriving; a fresh directional crossing is required afterward. This decoder differs from the standalone example and needs verification on the physical module.
 - RGB: reads approximately twice per second and may pause while gesture acquisition takes priority. Clear is broadband light, not another colour.
 - Screen: 10 frames/sec over 400 kHz I2C. The waveform stores approximately five seconds of optical data at 25 plotted points/sec. No long delay or wait-for-Wi-Fi loop is used after setup.
 - Startup failures appear in Serial Monitor and as unavailable values on affected pages. Other modules continue. Reset after fixing a missing module. Runtime read errors clear affected values, and the next service pass retries. Send `d` to see the count of pulse FIFO resets; repeated increments mean sampling is being interrupted and BPM should not be trusted.
@@ -58,3 +58,7 @@ See `VALIDATION.md` for compile and host-test results. The individual sensor exa
 5. If testing a disconnected module, power off before changing wiring. The remaining sensors/pages should still be available after reboot; use serial `n`/`p` if APDS is absent.
 
 Adafruit notice and startup splash are retained; see the repository's `license.txt`.
+
+## Gesture navigation fix
+
+If the first dashboard stopped advancing after its first swipe, replace `DashboardLogic.h` with this version and upload again. Keep your existing `wifi_secrets.h` and `DashboardConfig.h`. The original decoder required a gap in FIFO samples to release its latch; continuous background traffic could lock it indefinitely. A regression test reproduces that failure and verifies navigation from page 2 to page 3 with uninterrupted background samples. Physical verification is still required.

@@ -1,6 +1,6 @@
 # Validation
 
-## Compile checks: passed
+## Original dashboard compile checks: passed
 
 Target: **ESP32 Dev Module**, FQBN `esp32:esp32:esp32`, Espressif Arduino core **2.0.17**. This is a compile target, not confirmation of the user's exact Arduino board selection.
 
@@ -44,3 +44,9 @@ Tests cover:
 ## Not yet verified
 
 No hardware was attached in this environment. Simultaneous sensor operation, gesture sensitivity/orientation, signal interference, optical waveform quality, live Wi-Fi/NTP connectivity, runtime heap usage, and physical OLED rendering still need the acceptance checks in README.md. Compilation does not establish medical accuracy or loss-free hardware sampling.
+
+## Gesture lock-up fix
+
+A new regression test first failed on the original decoder: one successful swipe followed by continuous neutral FIFO samples prevented the next swipe from advancing page 2 to page 3. The updated decoder passes that test and all previous logic tests. A stationary biased signal following the cooldown also produces no extra navigation events.
+
+The revised dashboard compiles for the same ESP32/core/library target without a secrets header: 426,069 bytes flash (32%) and 28,424 bytes static RAM (8%). The Wi-Fi-enabled size table above describes the original dashboard build; the fix changes only the shared gesture decoder. The fix has not yet been verified on physical hardware.
