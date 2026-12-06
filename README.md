@@ -1,21 +1,31 @@
-# SH1106 OLED test
+# Cytron Maker ESP32
 
-Minimal Arduino test for a 128×64 SH1106 I2C OLED at the 7-bit address `0x3C`.
-It retains the driver, dimensions, default `Wire` bus, and reset setting from the user's working sketch.
+Sensor experiments using a shared I2C bus and a 128×64 SH1106 OLED.
 
-## Run
+## Combined dashboard
 
-1. In Arduino IDE Library Manager, install **Adafruit SH110X** and **Adafruit GFX Library**, including their dependencies (Adafruit BusIO).
-2. Keep the wiring from the working example. This sketch uses the selected board's default SDA/SCL pins and no separate reset pin. Use a supply and I2C logic voltage supported by your board and OLED module.
-3. Open `oled_test/oled_test.ino`, select your board and port, then upload.
-4. Expect the Adafruit splash for two seconds, followed by a border and three lines: `OLED test`, `SH1106 128x64`, and `I2C address: 0x3C`.
+Start with [sensor_dashboard](sensor_dashboard/README.md) for the five-page application:
 
-The screen remains static; `loop()` does not need to redraw it. The initialization failure message appears in Serial Monitor at **9600 baud**. Successful initialization alone does not prove the panel works: verify the visible text and all four border edges.
+1. Temperature and thermometer graphic
+2. Humidity and cloud graphic
+3. Heart rate, animated heart, and measured optical pulse waveform
+4. Sensor summary, including raw RGB/clear readings
+5. NTP clock and date
 
-## Simplification
+Swipe right/left to navigate. Configure Wi-Fi locally using the provided example header; credentials are excluded from Git. See the dashboard README for libraries, upload instructions, timezone settings, and physical verification steps.
 
-Removed the explicit SPI include, unused bitmap data, shape demos, and endless falling-bitmap animation. Kept the Adafruit notice and library splash. Added a check of the initialization return value. This is a basic display test, not the complete original graphics demonstration.
+## Standalone examples
 
-## Validation
+| Folder | Purpose | Hardware feedback |
+| --- | --- | --- |
+| [oled_test](oled_test) | SH1106 OLED at 0x3C | User confirmed working |
+| [max30102_oled_test](max30102_oled_test) | Raw red/IR sensor data at 0x57 | User confirmed readings |
+| [max30102_heart_rate](max30102_heart_rate) | Estimated BPM | User reported approximately 60 BPM; accuracy not established |
+| [apds9960_rgb](apds9960_rgb) | RGB/clear light at 0x39 | User confirmed working |
+| [apds9960_gesture](apds9960_gesture) | Directional gestures at 0x39 | User confirmed working |
+| [sensor_0x40_identify](sensor_0x40_identify) | Identify the temperature/humidity module | Returned TI 0x5449 / device 0x1050 |
+| [hdc1080_oled_test](hdc1080_oled_test) | Temperature/humidity at 0x40 | User confirmed working |
 
-The original sketch was reported working on hardware by the user. This simplified version has not yet been compiled for a specific board or tested on hardware. Board selection is still needed for a meaningful compile check.
+The combined application needs testing on the physical board even though the standalone examples work. Its gesture handling and sampling schedule differ to allow simultaneous operation. The MAX30102 provides optical PPG, not ECG or a medical-grade measurement.
+
+Adafruit attribution and license are retained in the sketches and [license.txt](license.txt).

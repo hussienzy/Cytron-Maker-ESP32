@@ -1,0 +1,46 @@
+# Validation
+
+## Compile checks: passed
+
+Target: **ESP32 Dev Module**, FQBN `esp32:esp32:esp32`, Espressif Arduino core **2.0.17**. This is a compile target, not confirmation of the user's exact Arduino board selection.
+
+| Build | Flash | Static RAM |
+| --- | --- | --- |
+| Without wifi_secrets.h (sensor-only fallback) | 426,017 bytes / 32% | 28,416 bytes / 8% |
+| With example Wi-Fi credentials (Wi-Fi/NTP code enabled) | 784,505 bytes / 59% | 47,232 bytes / 14% |
+
+The temporary Wi-Fi header contained only example placeholders and was removed after compilation. No credentials were used or uploaded. These figures do not include runtime heap allocations.
+
+Library versions used:
+
+- Adafruit SH110X 2.1.15
+- Adafruit GFX Library 2.0.0
+- Adafruit BusIO 1.17.4
+- Adafruit APDS9960 Library 1.3.1
+- SparkFun MAX3010x Pulse and Proximity Sensor Library 1.1.2
+
+Reproduce with the libraries installed and:
+
+```sh
+arduino-cli compile --fqbn esp32:esp32:esp32 sensor_dashboard
+```
+
+## Host logic tests: passed
+
+```sh
+g++ -std=c++11 -Wall -Wextra -Werror sensor_dashboard/tests/logic_test.cpp -o /tmp/dashboard-logic-test
+/tmp/dashboard-logic-test
+```
+
+Tests cover:
+
+- 60/120 BPM sample timing and valid-only averaging
+- Finger-removal and missing-beat reset
+- Rejection of a too-close beat without moving the accepted beat anchor
+- Sample-counter and millisecond-counter wraparound
+- Page wrapping from 5 to 1 and 1 to 5
+- Left/right gesture sequences, one event per pass, and vertical/noisy input rejection
+
+## Not yet verified
+
+No hardware was attached in this environment. Simultaneous sensor operation, gesture sensitivity/orientation, signal interference, optical waveform quality, live Wi-Fi/NTP connectivity, runtime heap usage, and physical OLED rendering still need the acceptance checks in README.md. Compilation does not establish medical accuracy or loss-free hardware sampling.
