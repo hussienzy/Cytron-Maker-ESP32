@@ -50,3 +50,16 @@ No hardware was attached in this environment. Simultaneous sensor operation, ges
 A new regression test first failed on the original decoder: one successful swipe followed by continuous neutral FIFO samples prevented the next swipe from advancing page 2 to page 3. The updated decoder passes that test and all previous logic tests. A stationary biased signal following the cooldown also produces no extra navigation events.
 
 The revised dashboard compiles for the same ESP32/core/library target without a secrets header: 426,069 bytes flash (32%) and 28,424 bytes static RAM (8%). The Wi-Fi-enabled size table above describes the original dashboard build; the fix changes only the shared gesture decoder. The fix has not yet been verified on physical hardware.
+
+## Six-page colour/pulse-recovery revision
+
+Both current builds passed on ESP32 Dev Module with the same core/library versions listed above:
+
+| Build | Flash | Static RAM |
+| --- | --- | --- |
+| No Wi-Fi secrets header | 432,089 bytes (32%) | 28,468 bytes (8%) |
+| Example Wi-Fi header enabled | 790,249 bytes (60%) | 47,284 bytes (14%) |
+
+The gesture regression/BPM tests pass with six-page wrapping. Additional `tests/color_pulse_test.cpp` host tests pass for white-reference colour classification, low-light/saturation handling, stable labels, single-register and FIFO I2C transaction framing, incomplete replies, NACKs, paired IR decoding, and recovery timing including counter wraparound. Run it with the same g++ flags used above.
+
+The user confirmed gesture navigation now works, but reported “No sensor data” on the heart page. No hardware evidence yet establishes whether initialization or sample transfer failed. The revised acquisition/retry path and added diagnostics need a physical retest; successful compilation is not proof the user's pulse issue is resolved. The colour page's calibration, timing windows, saved Preferences, and optical classification also need physical validation.

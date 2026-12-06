@@ -7,8 +7,8 @@ void feed(PulseTracker &pulse, int samples, int period) {
 }
 
 int main() {
-  assert(nextPage(4, 1) == 0);
-  assert(nextPage(0, -1) == 4);
+  assert(nextPage(5, 1) == 0);
+  assert(nextPage(0, -1) == 5);
   PulseTracker pulse;
   feed(pulse, 1200, 100);
   assert(pulse.ready() && fabs(pulse.bpm - 60) < 0.01);

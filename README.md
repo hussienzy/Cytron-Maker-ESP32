@@ -4,13 +4,14 @@ Sensor experiments using a shared I2C bus and a 128×64 SH1106 OLED.
 
 ## Combined dashboard
 
-Start with [sensor_dashboard](sensor_dashboard/README.md) for the five-page application:
+Start with [sensor_dashboard](sensor_dashboard/README.md) for the six-page application:
 
 1. Temperature and thermometer graphic
 2. Humidity and cloud graphic
 3. Heart rate, animated heart, and measured optical pulse waveform
-4. Sensor summary, including raw RGB/clear readings
+4. Sensor summary, including the last estimated colour name
 5. NTP clock and date
+6. Estimated colour name with saved white-reference calibration
 
 Swipe right/left to navigate. Configure Wi-Fi locally using the provided example header; credentials are excluded from Git. See the dashboard README for libraries, upload instructions, timezone settings, and physical verification steps.
 

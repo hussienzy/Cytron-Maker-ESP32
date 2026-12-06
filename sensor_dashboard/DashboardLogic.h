@@ -3,8 +3,10 @@
 #include <math.h>
 #include <stdlib.h>
 
+constexpr uint8_t PAGE_COUNT = 6;
+
 inline uint8_t nextPage(uint8_t page, int direction) {
-  return uint8_t((int(page) + direction + 5) % 5);
+  return uint8_t((int(page) + direction + PAGE_COUNT) % PAGE_COUNT);
 }
 
 // Sample-clock timing avoids assigning the same timestamp to buffered beats.

@@ -17,6 +17,7 @@
 
 #include <Wire.h>
 #include <WiFi.h>
+#include <Preferences.h>
 #include <time.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SH110X.h>
@@ -25,6 +26,8 @@
 #include <heartRate.h>
 #include "DashboardConfig.h"
 #include "DashboardLogic.h"
+#include "ColorLogic.h"
+#include "PulseIO.h"
 
 #if __has_include("wifi_secrets.h")
 #include "wifi_secrets.h"
@@ -38,6 +41,12 @@ Adafruit_APDS9960 apds;
 MAX30105 maxSensor;
 PulseTracker pulse;
 SwipeDecoder swipe;
+PulseRecovery pulseRecovery;
+ColorReference whiteReference;
+ColorStabilizer namedColor;
+uint32_t pulseSamples = 0, pulseReadErrors = 0, pulseRetries = 0;
+uint8_t pulseReadPointer = 0, pulseWritePointer = 0, pulseOverflow = 0;
+const char *pulseStatus = "Starting sensor";
 constexpr uint8_t HDC = 0x40, MAX_ADDRESS = 0x57, APDS = 0x39;
 bool hdcOK = false, maxOK = false, apdsOK = false;
 bool environmentValid = false, colorValid = false, pulseValid = false;
@@ -51,6 +60,8 @@ uint32_t fifoDrops = 0;
 uint8_t page = 0, waveformHead = 0, waveformDivider = 0;
 int32_t waveform[128] = {};
 bool waveformPrimed = false;
+bool colorWindow = false;
+uint32_t colorWindowStarted = 0;
 
 bool readBytes(uint8_t address, uint8_t reg, uint8_t *data, uint8_t length) {
   Wire.beginTransmission(address);
@@ -122,6 +133,7 @@ void processPulse(uint32_t ir, uint32_t now) {
   const bool beat = checkForBeat(ir);
   if (pulse.add(ir, beat, FINGER_THRESHOLD)) lastBeatAnimation = now;
   pulseValid = true; lastPulseSample = now;
+  pulseRecovery.lastSample = now; ++pulseSamples; pulseStatus = "Reading samples";
   if (!pulse.finger) {
     if (waveformPrimed) {
       for (auto &value : waveform) value = 0;
@@ -139,25 +151,64 @@ void processPulse(uint32_t ir, uint32_t now) {
   }
 }
 
+bool initializePulse(uint32_t now) {
+  pulseRecovery.starting(now); ++pulseRetries;
+  resetPulse();
+  maxOK = maxSensor.begin(Wire, I2C_SPEED_FAST, MAX_ADDRESS);
+  if (!maxOK) {
+    pulseStatus = "MAX not found";
+    Serial.println(F("MAX30102: no valid part ID at 0x57; retrying in 3 seconds"));
+    return false;
+  }
+  maxSensor.setup(0x1F, 4, 2, 400, 411, 4096);
+  uint8_t mode = 0, sampleConfig = 0, fifoConfig = 0;
+  if (!readPulseBytes(Wire, 0x09, &mode, 1) ||
+      !readPulseBytes(Wire, 0x0A, &sampleConfig, 1) ||
+      !readPulseBytes(Wire, 0x08, &fifoConfig, 1) ||
+      (mode & 0xC7) != 0x03 || (sampleConfig & 0x7F) != 0x2F ||
+      (fifoConfig & 0xE0) != 0x40) {
+    maxOK = false; pulseStatus = "MAX setup failed";
+    Serial.println(F("MAX30102: configuration verification failed; retrying"));
+    return false;
+  }
+  maxSensor.clearFIFO();
+  pulseStatus = "Waiting samples";
+  Serial.println(F("MAX30102: configured Red+IR, 100 averaged samples/sec"));
+  return true;
+}
+
 void servicePulse(uint32_t now) {
+  if (pulseRecovery.due(now, maxOK)) { initializePulse(now); return; }
   if (!maxOK) return;
-  // Bypass the library's four-slot software buffer: drain the 32-entry HW FIFO.
-  uint8_t state[3]; // write pointer, overflow counter, read pointer (0x04..0x06).
-  if (!readBytes(MAX_ADDRESS, 0x04, state, 3)) { resetPulse(); return; }
-  if (state[1] & 0x1F) { discardPulseFIFO(); return; }
-  uint8_t available = (state[0] - state[2]) & 0x1F;
+  // Read individual pointers, following the working SparkFun FIFO transaction pattern.
+  if (!readPulseBytes(Wire, 0x06, &pulseReadPointer, 1) ||
+      !readPulseBytes(Wire, 0x05, &pulseOverflow, 1) ||
+      !readPulseBytes(Wire, 0x04, &pulseWritePointer, 1)) {
+    ++pulseReadErrors; resetPulse(); pulseStatus = "MAX I2C error"; return;
+  }
+  if (pulseOverflow & 0x1F) {
+    discardPulseFIFO(); pulseStatus = "FIFO overrun"; return;
+  }
+  uint8_t available = (pulseWritePointer - pulseReadPointer) & 0x1F;
   while (available) {
     const uint8_t count = available > 5 ? 5 : available;
-    uint8_t bytes[30]; // Five paired Red+IR samples fit in a 32-byte I2C buffer.
-    if (!readBytes(MAX_ADDRESS, 0x07, bytes, count * 6)) { discardPulseFIFO(); return; }
-    for (uint8_t i = 0; i < count; ++i) {
-      const uint8_t *p = bytes + i * 6 + 3;
-      const uint32_t ir = ((uint32_t(p[0]) << 16) | (uint32_t(p[1]) << 8) | p[2]) & 0x3FFFF;
-      processPulse(ir, now);
+    uint8_t bytes[30];
+    if (!readPulseBytes(Wire, 0x07, bytes, count * 6)) {
+      ++pulseReadErrors; discardPulseFIFO(); pulseStatus = "MAX FIFO error"; return;
     }
+    for (uint8_t i = 0; i < count; ++i) processPulse(decodePulseIR(bytes + i * 6), now);
     available -= count;
   }
-  if (pulseValid && now - lastPulseSample > 1000) resetPulse();
+  if (pulseValid && now - lastPulseSample > 1000) {
+    resetPulse(); pulseStatus = "No new samples";
+  }
+}
+
+void printPulseDiagnostic() {
+  Serial.printf("MAX: %s | init=%u samples=%lu IR=%lu readErrors=%lu FIFOresets=%lu attempts=%lu RD=%u WR=%u OVF=%u\n",
+    pulseStatus, unsigned(maxOK), (unsigned long)pulseSamples, (unsigned long)infrared,
+    (unsigned long)pulseReadErrors, (unsigned long)fifoDrops, (unsigned long)pulseRetries,
+    pulseReadPointer, pulseWritePointer, pulseOverflow);
 }
 
 void changePage(int direction) {
@@ -166,7 +217,7 @@ void changePage(int direction) {
 }
 
 void serviceGestures(uint32_t now) {
-  if (!apdsOK || now - lastGesturePoll < 10) return;
+  if (!apdsOK || colorWindow || now - lastGesturePoll < 10) return;
   lastGesturePoll = now;
   uint8_t level = 0, status = 0;
   if (!readBytes(APDS, 0xAF, &status, 1) || !readBytes(APDS, 0xAE, &level, 1)) return;
@@ -195,8 +246,20 @@ void serviceGestures(uint32_t now) {
 }
 
 void serviceColor(uint32_t now) {
-  if (!apdsOK || now - lastColorRead < 500) return;
-  lastColorRead = now;
+  if (!apdsOK) return;
+  // The APDS gesture engine can monopolize the sequencer while an object is
+  // held over it. Give ALS a fresh, bounded integration window on page 6.
+  if (!colorWindow) {
+    if (page != 5 || now - lastColorRead < 700) return;
+    lastColorRead = now;
+    apds.enableGesture(false);
+    apds.enableProximity(false);
+    apds.enableColor(false);
+    apds.enableColor(true);
+    colorWindow = true; colorWindowStarted = now;
+    return;
+  }
+  if (now - colorWindowStarted < 60) return; // 50 ms integration plus margin.
   uint8_t status = 0, values[8];
   if (readBytes(APDS, 0x93, &status, 1) && (status & 0x01) && readBytes(APDS, 0x94, values, 8)) {
     clearLight = (uint16_t(values[1]) << 8) | values[0];
@@ -204,8 +267,39 @@ void serviceColor(uint32_t now) {
     green = (uint16_t(values[5]) << 8) | values[4];
     blue = (uint16_t(values[7]) << 8) | values[6];
     colorValid = true; lastColor = now;
+    namedColor.add(whiteReference.classify(red, green, blue, clearLight));
+  } else {
+    colorValid = false; namedColor.reset();
   }
-  if (now - lastColor > 3000) colorValid = false;
+  apds.enableProximity(true);
+  apds.enableGesture(true);
+  swipe.reset(); // Never join half-gestures across the colour-only interval.
+  colorWindow = false;
+}
+
+void loadWhiteReference() {
+  Preferences prefs;
+  if (!prefs.begin("dashboard", true)) return;
+  if (prefs.getBytesLength("white") == sizeof(whiteReference))
+    prefs.getBytes("white", &whiteReference, sizeof(whiteReference));
+  prefs.end();
+}
+
+void calibrateWhite() {
+  ColorReference candidate{red, green, blue, clearLight};
+  if (!colorValid || millis() - lastColor > 1000 || !candidate.valid()) {
+    Serial.println(F("White calibration rejected: use well-lit white paper, avoid saturation, and try again."));
+    return;
+  }
+  whiteReference = candidate; namedColor.reset();
+  Preferences prefs;
+  bool saved = false;
+  if (prefs.begin("dashboard", false)) {
+    saved = prefs.putBytes("white", &whiteReference, sizeof(whiteReference)) == sizeof(whiteReference);
+    prefs.end();
+  }
+  Serial.println(saved ? F("White reference saved. Keep the same lighting and object distance.")
+                       : F("White reference active but not saved; recalibrate after reboot."));
 }
 
 void serviceClock() {
@@ -280,10 +374,10 @@ void render(uint32_t now) {
       display.setTextSize(1); display.setCursor(103, 45); display.print(F("%RH"));
       break;
     case 2:
-      display.print(F("HEART / OPTICAL PULSE"));
+      display.print(F("HEART IR:")); display.print(infrared);
       heartIcon(pulse.ready() && now - lastBeatAnimation < 180);
-      display.setCursor(26, 18);
-      if (!maxOK || !pulseValid) display.print(F("No sensor data"));
+      display.setCursor(22, 18);
+      if (!maxOK || !pulseValid) display.print(pulseStatus);
       else if (!pulse.finger) display.print(F("Place finger"));
       else if (!pulse.ready()) display.print(F("Hold still..."));
       else { display.setTextSize(2); display.print(pulse.bpm, 0); display.setTextSize(1); display.print(F(" BPM")); }
@@ -297,10 +391,9 @@ void render(uint32_t now) {
       display.setCursor(0, 24); display.print(F("Heart: "));
       if (pulseValid && pulse.ready()) { display.print(pulse.bpm, 0); display.print(F(" BPM")); } else display.print(F("-- BPM"));
       display.setCursor(0, 35);
-      if (colorValid) {
-        display.print(F("R:")); display.print(red); display.print(F(" G:")); display.print(green);
-        display.setCursor(0, 46); display.print(F("B:")); display.print(blue); display.print(F(" C:")); display.print(clearLight);
-      } else display.print(F("RGB unavailable"));
+      display.print(F("Last: "));
+      if (colorValid) display.print(colorName(namedColor.shown));
+      else display.print(F("See page 6"));
       break;
     case 4: {
       display.print(F("NTP CLOCK"));
@@ -322,12 +415,23 @@ void render(uint32_t now) {
       }
       break;
     }
+    case 5: {
+      display.print(F("COLOUR NAME"));
+      const char *label = colorValid ? colorName(namedColor.shown) : "No data";
+      display.setTextSize(2);
+      const int x = (128 - int(strlen(label)) * 12) / 2;
+      display.setCursor(x > 0 ? x : 0, 23); display.print(label);
+      display.setTextSize(1); display.setCursor(0, 45);
+      if (!whiteReference.valid()) display.print(F("White paper + send w"));
+      else display.print(F("Approximate colour"));
+      break;
+    }
   }
   display.setTextSize(1); display.setCursor(0, 57);
-  display.print(page + 1); display.print(F("/5"));
-  for (uint8_t i = 0; i < 5; ++i) {
-    if (page == i) display.fillCircle(48 + i * 10, 60, 2, SH110X_WHITE);
-    else display.drawCircle(48 + i * 10, 60, 2, SH110X_WHITE);
+  display.print(page + 1); display.print('/'); display.print(PAGE_COUNT);
+  for (uint8_t i = 0; i < PAGE_COUNT; ++i) {
+    if (page == i) display.fillCircle(43 + i * 9, 60, 2, SH110X_WHITE);
+    else display.drawCircle(43 + i * 9, 60, 2, SH110X_WHITE);
   }
   if (!apdsOK) { display.setCursor(102, 57); display.print(F("n/p")); }
   display.display();
@@ -345,11 +449,8 @@ void setup() {
   hdcOK = initEnvironment();
   apdsOK = apds.begin(50, APDS9960_AGAIN_4X, APDS, &Wire);
   if (apdsOK) { apds.enableColor(true); apds.enableProximity(true); apds.enableGesture(true); }
-  maxOK = maxSensor.begin(Wire, I2C_SPEED_FAST, MAX_ADDRESS);
-  if (maxOK) {
-    maxSensor.setup(0x1F, 4, 2, 400, 411, 4096); // 100 averaged pairs/sec.
-    maxSensor.clearFIFO();
-  }
+  initializePulse(millis());
+  loadWhiteReference();
   if (WIFI_SSID[0]) {
     WiFi.persistent(false); WiFi.mode(WIFI_STA); WiFi.setAutoReconnect(true);
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD); // No wait-for-connection loop.
@@ -357,7 +458,7 @@ void setup() {
   // WiFi startup can briefly pause setup, so begin sampling with a clean FIFO.
   if (maxOK) maxSensor.clearFIFO();
   Serial.printf("HDC1080: %s | APDS9960: %s | MAX30102: %s\n", hdcOK ? "OK" : "MISSING", apdsOK ? "OK" : "MISSING", maxOK ? "OK" : "MISSING");
-  Serial.println(F("Swipe RIGHT: next; LEFT: previous. Serial n/p also changes page."));
+  Serial.println(F("Swipe RIGHT: next; LEFT: previous. Serial n/p changes page, d diagnoses pulse, w calibrates white."));
 }
 
 void loop() {
@@ -371,7 +472,8 @@ void loop() {
     const char command = Serial.read();
     if (command == 'n' || command == 'N') changePage(1);
     if (command == 'p' || command == 'P') changePage(-1);
-    if (command == 'd') { Serial.print(F("Pulse FIFO resets: ")); Serial.println(fifoDrops); }
+    if (command == 'd' || command == 'D') printPulseDiagnostic();
+    if (command == 'w' || command == 'W') calibrateWhite();
   }
   const uint32_t now = millis();
   if (now - lastFrame >= SCREEN_INTERVAL_MS) {
